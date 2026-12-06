@@ -1,0 +1,23 @@
+services:
+  db:
+    image: postgres:17.11-alpine
+    environment:
+      POSTGRES_PASSWORD: ${APIQA_DB_PASSWORD:?invoke scripts/run-api.sh}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 20
+    tmpfs:
+      - /var/lib/postgresql/data
+  runner:
+    build:
+      context: .
+      dockerfile: docker/runner.Dockerfile
+    environment:
+      APIQA_EPHEMERAL_DB: "1"
+      APIQA_DB_HOST: db
+      APIQA_DB_PASSWORD: ${APIQA_DB_PASSWORD:?invoke scripts/run-api.sh}
+    depends_on:
+      db:
+        condition: service_healthy

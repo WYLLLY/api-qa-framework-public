@@ -1,0 +1,58 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main, 'feature/**']
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: docker build -f docker/runner.Dockerfile -t apiqa-ci .
+      - run: docker run --rm --network none apiqa-ci ruff check src examples tests scripts
+      - run: docker run --rm --network none apiqa-ci ruff format --check src examples tests scripts
+      - run: docker run --rm --network none apiqa-ci mypy
+  framework:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: docker build -f docker/runner.Dockerfile -t apiqa-ci .
+      - run: docker run --rm --network none apiqa-ci
+
+  api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run local suites and render test reports
+        run: |
+          APIQA_OUTPUT="$PWD/artifacts/ci" bash scripts/run-api.sh -q \
+            --cov=apiqa --cov-branch --cov-report=json:/evidence/coverage.json
+      - name: Verify release evidence and enforce core branch coverage
+        run: |
+          test -s artifacts/ci/junit.xml
+          test -s artifacts/ci/manifest.json
+          test -s artifacts/ci/allure-html/index.html
+          python3 scripts/check_coverage.py artifacts/ci/coverage.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: apiqa-verified-local-report
+          path: |
+            artifacts/ci/junit.xml
+            artifacts/ci/manifest.json
+            artifacts/ci/coverage.json
+            artifacts/ci/allure-html/
+          if-no-files-found: error
+          retention-days: 7

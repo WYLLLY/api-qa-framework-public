@@ -1,0 +1,16 @@
+.DS_Store
+.tools/
+.venv/
+.runtime/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+.coverage*
+htmlcov/
+dist/
+*.egg-info/
+artifacts/
+.env
