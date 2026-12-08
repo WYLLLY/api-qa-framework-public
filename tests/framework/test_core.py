@@ -49,8 +49,9 @@ def test_non_loopback_requires_https(url):
         Settings(base_url=url)
 
 
-@pytest.mark.parametrize("url", ["http://localhost:8000", "http://127.0.0.1", "http://[::1]",
-                                 "https://example.test"])
+@pytest.mark.parametrize(
+    "url", ["http://localhost:8000", "http://127.0.0.1", "http://[::1]", "https://example.test"]
+)
 def test_local_http_and_remote_https_are_supported(url):
     assert Settings(base_url=url).base_url == url
 
