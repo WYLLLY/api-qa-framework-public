@@ -1,9 +1,21 @@
 """Immutable HTTP client configuration."""
 
+import ipaddress
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
+
+
+def _is_loopback(host: str | None) -> bool:
+    if host == "localhost":
+        return True
+    if host is None or "%" in host:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -35,6 +47,8 @@ class Settings:
             valid = False
         if not valid:
             raise ValueError(message)
+        if url.scheme == "http" and not _is_loopback(url.hostname):
+            raise ValueError("base_url must use HTTPS outside loopback")
         for value in (self.connect, self.read, self.write, self.pool):
             if type(value) not in {int, float} or not math.isfinite(value) or value <= 0:
                 raise ValueError("timeout must be a positive finite number")
