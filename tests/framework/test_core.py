@@ -43,6 +43,19 @@ def test_invalid_base_url_rejected(url):
         Settings(base_url=url)
 
 
+@pytest.mark.parametrize("url", ["http://example.test", "http://192.0.2.1", "http://[2001:db8::1]"])
+def test_non_loopback_requires_https(url):
+    with pytest.raises(ValueError, match="HTTPS outside loopback"):
+        Settings(base_url=url)
+
+
+@pytest.mark.parametrize(
+    "url", ["http://localhost:8000", "http://127.0.0.1", "http://[::1]", "https://example.test"]
+)
+def test_local_http_and_remote_https_are_supported(url):
+    assert Settings(base_url=url).base_url == url
+
+
 @pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), True])
 def test_invalid_timeout_rejected(value):
     with pytest.raises(ValueError, match="timeout"):

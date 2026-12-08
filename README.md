@@ -84,3 +84,6 @@ the published revision. The results are not a production or security claim.
 
 This source snapshot does not contain private development history, credentials
 or raw QA reports. The CI workflow builds new reports from synthetic fixtures.
+
+The API QA client requires HTTPS for non-loopback origins. Plain HTTP is
+reserved for local fixtures (localhost or a literal loopback address).
