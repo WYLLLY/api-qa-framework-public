@@ -329,3 +329,109 @@ def test_transport_diagnostics_handle_unread_stream():
 def test_rejects_boolean_in_cli_timeout_override():
     with pytest.raises(ValueError, match="timeout"):
         Settings.resolve({"read": True}, {})
+
+
+def test_unclassified_request_path_is_omitted_from_evidence():
+    from apiqa.reporting import Evidence, current_evidence
+
+    events = []
+    evidence = Evidence()
+    token = current_evidence.set(evidence)
+    try:
+        with ApiClient(
+            Settings(),
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"id": "safe"})),
+            recorder=events.append,
+        ) as client:
+            client.request("GET", "/documents/opaque-test-value")
+    finally:
+        current_evidence.reset(token)
+    assert events[0]["path"] == "[redacted]"
+    assert b"opaque-test-value" not in evidence.drain()
+    assert events[0]["response"]["body"]["id"] == "safe"
+
+
+@pytest.mark.parametrize("chunks", [[b"12", b"34"], [b"123", b"45", b"6"]])
+def test_opt_in_response_limit_closes_chunked_stream(chunks):
+    class Body(httpx.SyncByteStream):
+        closed = False
+        reads = 0
+
+        def __iter__(self):
+            for chunk in chunks:
+                self.reads += 1
+                yield chunk
+
+        def close(self):
+            self.closed = True
+
+    body = Body()
+    with ApiClient(
+        Settings(),
+        max_response_bytes=4,
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=body)),
+    ) as client:
+        if sum(map(len, chunks)) > 4:
+            with pytest.raises(TransportFailure, match="response body size limit"):
+                client.request("GET", "/")
+            assert body.reads == 2
+        else:
+            assert client.request("GET", "/").content == b"1234"
+    assert body.closed
+
+
+def test_bounded_response_preserves_auth_history_and_elapsed():
+    class Challenge(httpx.Auth):
+        def auth_flow(self, request):
+            yield request
+            yield request
+
+    replies = iter(
+        [
+            httpx.Response(401, stream=httpx.ByteStream(b"retry")),
+            httpx.Response(200, stream=httpx.ByteStream(b"ok")),
+        ]
+    )
+    with ApiClient(
+        Settings(),
+        auth=Challenge(),
+        max_response_bytes=8,
+        transport=httpx.MockTransport(lambda request: next(replies)),
+    ) as client:
+        response = client.request("GET", "/")
+    assert response.content == b"ok"
+    assert response.elapsed.total_seconds() >= 0
+    assert [reply.status_code for reply in response.history] == [401]
+
+
+def test_bounded_response_limits_earlier_auth_rounds():
+    class Challenge(httpx.Auth):
+        requires_response_body = True
+
+        def auth_flow(self, request):
+            yield request
+            yield request
+
+    replies = iter([httpx.Response(401, content=b"too long"), httpx.Response(200, content=b"ok")])
+    with ApiClient(
+        Settings(),
+        auth=Challenge(),
+        max_response_bytes=4,
+        transport=httpx.MockTransport(lambda request: next(replies)),
+    ) as client:
+        with pytest.raises(TransportFailure, match="response body size limit"):
+            client.request("GET", "/")
+    assert next(replies).status_code == 200
+
+
+def test_transport_failure_from_injected_transport_has_fixed_diagnostic():
+    def failed(request):
+        raise TransportFailure("INTERNAL_TEST_FIXTURE")
+
+    events = []
+    with ApiClient(
+        Settings(), transport=httpx.MockTransport(failed), recorder=events.append
+    ) as client:
+        with pytest.raises(TransportFailure, match="^TransportFailure$"):
+            client.request("GET", "/")
+    assert events[0]["error"] == "TransportFailure"

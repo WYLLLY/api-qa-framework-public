@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from time import perf_counter
 from typing import Any
 
@@ -56,6 +56,55 @@ class TransportFailure(RuntimeError):
     """Safe transport diagnostic without an unsanitized request repr."""
 
 
+class _ResponseTooLarge(TransportFailure):
+    """A transport-owned byte limit was reached."""
+
+
+class _UnsupportedEncoding(TransportFailure):
+    """The bounded transport received a compressed response."""
+
+
+class _BoundedStream(httpx.SyncByteStream):
+    def __init__(self, stream: httpx.SyncByteStream, limit: int) -> None:
+        self._stream = stream
+        self._limit = limit
+
+    def __iter__(self) -> Iterator[bytes]:
+        received = 0
+        for chunk in self._stream:
+            received += len(chunk)
+            if received > self._limit:
+                raise _ResponseTooLarge
+            yield chunk
+
+    def close(self) -> None:
+        self._stream.close()
+
+
+class _BoundedTransport(httpx.BaseTransport):
+    def __init__(self, transport: httpx.BaseTransport, limit: int) -> None:
+        self._transport = transport
+        self._limit = limit
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        # HTTPX may read intermediate authentication responses before returning to ApiClient.
+        request.headers["Accept-Encoding"] = "identity"
+        response = self._transport.handle_request(request)
+        if response.headers.get("content-encoding", "identity").lower() != "identity":
+            response.close()
+            raise _UnsupportedEncoding
+        if response.is_stream_consumed:
+            if len(response.content) > self._limit:
+                response.close()
+                raise _ResponseTooLarge
+        elif isinstance(response.stream, httpx.SyncByteStream):
+            response.stream = _BoundedStream(response.stream, self._limit)
+        return response
+
+    def close(self) -> None:
+        self._transport.close()
+
+
 class ApiClient:
     def __init__(
         self,
@@ -64,7 +113,17 @@ class ApiClient:
         auth: httpx.Auth | None = None,
         transport: httpx.BaseTransport | None = None,
         recorder: Callable[[dict[str, Any]], None] | None = None,
+        max_response_bytes: int | None = None,
     ) -> None:
+        if max_response_bytes is not None and (
+            type(max_response_bytes) is not int or max_response_bytes < 1
+        ):
+            raise ValueError("max_response_bytes must be a positive integer")
+        if max_response_bytes is not None:
+            underlying = (
+                transport if transport is not None else httpx.HTTPTransport(trust_env=False)
+            )
+            transport = _BoundedTransport(underlying, max_response_bytes)
         self._evidence = current_evidence.get()
         self._recorder = recorder
         self._http = httpx.Client(
@@ -88,9 +147,17 @@ class ApiClient:
         request = self._http.build_request(method, path, **kwargs)
         try:
             response = self._http.send(request)
-        except httpx.RequestError as exc:
-            self._record(request, started, error=type(exc).__name__)
-            raise TransportFailure(type(exc).__name__) from None
+        except (httpx.RequestError, TransportFailure) as exc:
+            if isinstance(exc, _ResponseTooLarge):
+                diagnostic = "response body size limit"
+            elif isinstance(exc, _UnsupportedEncoding):
+                diagnostic = "unsupported response encoding"
+            elif isinstance(exc, httpx.RequestError):
+                diagnostic = type(exc).__name__
+            else:
+                diagnostic = "TransportFailure"
+            self._record(request, started, error=diagnostic)
+            raise TransportFailure(diagnostic) from None
         self._record(response.request, started, response=response)
         return response
 
@@ -116,7 +183,7 @@ class ApiClient:
         )
         event: dict[str, Any] = {
             "method": request.method,
-            "path": request.url.path[:256],
+            "path": REDACTED,
             "query": {key: REDACTED for key in request.url.params},
             "request": {"headers": _headers(request.headers), "body": sanitize(body)},
             "duration_ms": round((perf_counter() - started) * 1000, 3),
