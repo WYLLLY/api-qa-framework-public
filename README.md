@@ -87,3 +87,11 @@ or raw QA reports. The CI workflow builds new reports from synthetic fixtures.
 
 The API QA client requires HTTPS for non-loopback origins. Plain HTTP is
 reserved for local fixtures (localhost or a literal loopback address).
+
+### Diagnostic privacy and response limits
+
+HTTP evidence omits the request path because application routes can carry opaque
+credentials. The client still sends the original path. The default 64 KiB reporting
+limit applies after a response is read. Set `ApiClient(settings, max_response_bytes=N)`
+to cap a streamed response body at the transport boundary. This mode requests identity
+encoding and closes responses that are compressed or exceed the cap.

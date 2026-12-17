@@ -10,5 +10,6 @@ COPY examples ./examples
 COPY tests ./tests
 COPY contracts ./contracts
 COPY scripts ./scripts
+RUN chmod -R a+rX /app
 ENV PATH="/app/.venv/bin:${PATH}"
 CMD ["pytest", "tests/framework", "-q"]
